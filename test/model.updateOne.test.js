@@ -1121,6 +1121,40 @@ describe('model: updateOne:', function() {
     return M.updateOne({ _id: doc._id }, { notInSchema: 1 }).exec();
   });
 
+  it('skips update validators for `$push` and `$addToSet` on paths that are not in the schema', async function() {
+    const schema = new Schema({ tags: [{ type: String, maxlength: 3 }] }, { strict: false });
+    const Test = db.model('Test', schema);
+    const { _id } = await Test.create({ tags: ['a'] });
+
+    await Test.updateOne(
+      { _id },
+      { $push: { other: 'x', tags: 'b' }, $addToSet: { more: { $each: ['y', 'z'] } } },
+      { runValidators: true }
+    );
+    const doc = await Test.findById(_id).lean().orFail();
+    assert.deepStrictEqual(doc.other, ['x']);
+    assert.deepStrictEqual(doc.more, ['y', 'z']);
+    assert.deepStrictEqual(doc.tags, ['a', 'b']);
+
+    const err = await Test.updateOne(
+      { _id },
+      { $push: { other: 'x', tags: 'toolong' } },
+      { runValidators: true }
+    ).then(() => null, err => err);
+    assert.equal(err?.name, 'ValidationError');
+    assert.deepStrictEqual(Object.keys(err.errors), ['tags']);
+  });
+
+  it('does not throw a TypeError when `$push` with update validators targets a discriminator path', async function() {
+    const Base = db.model('Test', new Schema({ name: String }, { discriminatorKey: 'kind' }));
+    Base.discriminator('Test1', new Schema({ scores: [Number] }), 'scored');
+    const { _id } = await Base.create({ kind: 'scored', scores: [1] });
+
+    await Base.updateOne({ _id, kind: 'scored' }, { $push: { scores: '2' } }, { runValidators: true });
+    const doc = await Base.findById(_id).lean().orFail();
+    assert.deepStrictEqual(doc.scores, [1, 2]);
+  });
+
   it('only updates array elements that match `$not` in arrayFilters', async function() {
     const Test = db.model('Test', new Schema({ scores: [Number] }));
 
